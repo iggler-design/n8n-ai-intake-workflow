@@ -1,0 +1,97 @@
+{
+  "name": "AI Intake Workflow - Sanitized Reference",
+  "nodes": [
+    {
+      "parameters": {"path": "ai-intake", "httpMethod": "POST", "responseMode": "responseNode"},
+      "id": "webhook-intake",
+      "name": "Webhook Intake",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $json.body || $json;\nreturn [{ json: {\n  name: body.name || null,\n  email: body.email || null,\n  phone: body.phone || null,\n  message: body.message || body.transcript || '',\n  source: body.source || 'webhook'\n}}];"
+      },
+      "id": "normalize-payload",
+      "name": "Normalize Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [260, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "sendHeaders": true,
+        "headerParameters": {"parameters": [
+          {"name": "x-api-key", "value": "={{$env.ANTHROPIC_API_KEY}}"},
+          {"name": "anthropic-version", "value": "2023-06-01"},
+          {"name": "content-type", "value": "application/json"}
+        ]},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"model\":\"claude-3-5-sonnet-latest\",\"max_tokens\":300,\"temperature\":0,\"messages\":[{\"role\":\"user\",\"content\":\"Classify this intake as sales, support, spam, or needs_human. Return JSON with intent, confidence, summary. Message: \" + $json.message}]}"
+      },
+      "id": "ai-classifier",
+      "name": "AI Classifier",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [520, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $json.content?.[0]?.text || '{}';\nlet parsed;\ntry { parsed = JSON.parse(raw); } catch { parsed = { intent: 'needs_human', confidence: 0, summary: raw }; }\nreturn [{ json: { ...$('Normalize Payload').first().json, classification: parsed } }];"
+      },
+      "id": "parse-classification",
+      "name": "Parse Classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [780, 0]
+    },
+    {
+      "parameters": {"conditions": {"options": {"caseSensitive": true}, "conditions": [{"leftValue": "={{$json.classification.intent}}", "rightValue": "needs_human", "operator": {"type": "string", "operation": "notEquals"}}], "combinator": "and"}},
+      "id": "route-qualified",
+      "name": "Qualified?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1040, 0]
+    },
+    {
+      "parameters": {"method": "POST", "url": "={{$env.CRM_API_BASE_URL}}/leads", "sendHeaders": true, "headerParameters": {"parameters": [{"name": "Authorization", "value": "=Bearer {{$env.CRM_API_TOKEN}}"}]}, "sendBody": true, "specifyBody": "json", "jsonBody": "={{$json}}"},
+      "id": "crm-upsert",
+      "name": "CRM Upsert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1300, -100]
+    },
+    {
+      "parameters": {"method": "POST", "url": "={{$env.SLACK_WEBHOOK_URL}}", "sendBody": true, "specifyBody": "json", "jsonBody": "={\"text\":\"AI intake needs review: \" + $json.message}"},
+      "id": "slack-escalation",
+      "name": "Slack Escalation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1300, 120]
+    },
+    {
+      "parameters": {"respondWith": "json", "responseBody": "={{ { ok: true, intent: $json.classification?.intent || 'accepted' } }}"},
+      "id": "respond",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1560, 0]
+    }
+  ],
+  "connections": {
+    "Webhook Intake": {"main": [[{"node": "Normalize Payload", "type": "main", "index": 0}]]},
+    "Normalize Payload": {"main": [[{"node": "AI Classifier", "type": "main", "index": 0}]]},
+    "AI Classifier": {"main": [[{"node": "Parse Classification", "type": "main", "index": 0}]]},
+    "Parse Classification": {"main": [[{"node": "Qualified?", "type": "main", "index": 0}]]},
+    "Qualified?": {"main": [[{"node": "CRM Upsert", "type": "main", "index": 0}], [{"node": "Slack Escalation", "type": "main", "index": 0}]]},
+    "CRM Upsert": {"main": [[{"node": "Respond", "type": "main", "index": 0}]]},
+    "Slack Escalation": {"main": [[{"node": "Respond", "type": "main", "index": 0}]]}
+  },
+  "settings": {"executionOrder": "v1"},
+  "active": false,
+  "versionId": "sanitized-reference"
+}
